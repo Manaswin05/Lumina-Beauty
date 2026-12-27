@@ -48,6 +48,9 @@ except ConnectionFailure:
 face_cascade = cv2.CascadeClassifier(
     cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
 )
+face_cascade_alt = cv2.CascadeClassifier(
+    cv2.data.haarcascades + "haarcascade_frontalface_alt2.xml"
+)
 
 
 def decode_base64_image(base64_string: str) -> np.ndarray:
@@ -63,10 +66,31 @@ def decode_base64_image(base64_string: str) -> np.ndarray:
 
 
 def detect_face(image: np.ndarray) -> tuple:
-    """Detect the largest face in the image using Haar cascade."""
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    """
+    Detect the largest face in the image using multi-pass Haar cascade detection.
+    Handles high-resolution images by downsampling for detection, then scaling back.
+    """
+    h_orig, w_orig = image.shape[:2]
+    
+    # Check if image is too large and needs downsampling for detection
+    scale_factor = 1.0
+    detection_image = image
+    
+    if h_orig > 2000 or w_orig > 2000:
+        scale_factor = 2000.0 / max(h_orig, w_orig)
+        new_w = int(w_orig * scale_factor)
+        new_h = int(h_orig * scale_factor)
+        detection_image = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_AREA)
+    
+    # Convert to grayscale and equalize
+    gray = cv2.cvtColor(detection_image, cv2.COLOR_BGR2GRAY)
     gray = cv2.equalizeHist(gray)
-
+    
+    # Multi-pass detection strategy
+    faces = None
+    pass_info = None
+    
+    # Pass 1: Conservative (standard parameters)
     faces = face_cascade.detectMultiScale(
         gray,
         scaleFactor=1.1,
@@ -74,14 +98,67 @@ def detect_face(image: np.ndarray) -> tuple:
         minSize=(80, 80),
         flags=cv2.CASCADE_SCALE_IMAGE,
     )
-
-    if len(faces) == 0:
+    if len(faces) > 0:
+        pass_info = "Pass 1 detected {} face(s) — params: scaleFactor=1.1, minNeighbors=5, minSize=(80,80)".format(len(faces))
+    
+    # Pass 2: Moderate (looser parameters)
+    if faces is None or len(faces) == 0:
+        faces = face_cascade.detectMultiScale(
+            gray,
+            scaleFactor=1.05,
+            minNeighbors=4,
+            minSize=(50, 50),
+            flags=cv2.CASCADE_SCALE_IMAGE,
+        )
+        if len(faces) > 0:
+            pass_info = "Pass 2 detected {} face(s) — params: scaleFactor=1.05, minNeighbors=4, minSize=(50,50)".format(len(faces))
+    
+    # Pass 3: Aggressive (very loose parameters on default cascade)
+    if faces is None or len(faces) == 0:
+        faces = face_cascade.detectMultiScale(
+            gray,
+            scaleFactor=1.05,
+            minNeighbors=3,
+            minSize=(30, 30),
+            flags=cv2.CASCADE_SCALE_IMAGE,
+        )
+        if len(faces) > 0:
+            pass_info = "Pass 3 detected {} face(s) — params: scaleFactor=1.05, minNeighbors=3, minSize=(30,30)".format(len(faces))
+    
+    # Pass 4: Alternative cascade (alt2)
+    if faces is None or len(faces) == 0:
+        faces = face_cascade_alt.detectMultiScale(
+            gray,
+            scaleFactor=1.05,
+            minNeighbors=3,
+            minSize=(30, 30),
+            flags=cv2.CASCADE_SCALE_IMAGE,
+        )
+        if len(faces) > 0:
+            pass_info = "Pass 4 detected {} face(s) — params: scaleFactor=1.05, minNeighbors=3, minSize=(30,30) [alt2 cascade]".format(len(faces))
+    
+    # Log result
+    if pass_info:
+        print(f"[FACE] {pass_info}")
+    else:
+        print("[FACE] All detection passes failed — no face found")
         return None
-
+    
+    # Scale bounding boxes back to original image dimensions if downsampled
+    if scale_factor != 1.0:
+        faces_original = []
+        for (x, y, w, h) in faces:
+            x_orig = int(x / scale_factor)
+            y_orig = int(y / scale_factor)
+            w_orig_box = int(w / scale_factor)
+            h_orig_box = int(h / scale_factor)
+            faces_original.append((x_orig, y_orig, w_orig_box, h_orig_box))
+        faces = np.array(faces_original)
+    
     # Return the largest face
     areas = [w * h for (x, y, w, h) in faces]
     largest_idx = np.argmax(areas)
-    return faces[largest_idx]
+    return tuple(faces[largest_idx])
 
 
 def extract_skin_regions(image: np.ndarray, face_rect: tuple) -> np.ndarray:
