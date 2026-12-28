@@ -40,3 +40,11 @@ dist/
 .idea/
 *.swp
 *.swo
+.kiro
+.agents
+
+# ── Extras / Datasets ─────────────────────────
+extra/
+/extra/
+*.csv.zip
+
